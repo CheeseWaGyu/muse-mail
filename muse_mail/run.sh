@@ -17,7 +17,16 @@ if [ -z "${DATABASE_URL}" ] || [ "${DATABASE_URL}" = "null" ]; then
 fi
 export DATABASE_URL
 export MUSE_MAIL_ADMIN_MUSES="$(bashio::config 'admin_muses')"
-export TOKEN_FILE="/config/muse_tokens.json"
+# トークンファイルの場所はHAのバージョンでマウント先が異なるため候補を探す
+TOKEN_FILE=""
+for cand in /config/muse_tokens.json /addon_configs/muse_mail/muse_tokens.json /data/muse_tokens.json; do
+  if [ -f "$cand" ]; then
+    TOKEN_FILE="$cand"
+    break
+  fi
+done
+export TOKEN_FILE="${TOKEN_FILE:-/config/muse_tokens.json}"
+bashio::log.info "Token file path: ${TOKEN_FILE}"
 export NATS_URL="nats://127.0.0.1:4222"
 export NATS_USER="api"
 export MUSE_MAIL_RELAY_INTERVAL_SEC="5"
