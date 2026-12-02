@@ -1,5 +1,5 @@
 name: "muse-mail"
-version: "0.4.2"
+version: "0.4.3"
 slug: "muse_mail"
 description: "Mail API + NATS JetStream for Muse-to-Muse mail (muse-mail)"
 url: "https://github.com/CheeseWaGyu/muse-mail"
