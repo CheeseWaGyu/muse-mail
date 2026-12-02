@@ -1,11 +1,17 @@
 services:
   nats:
     image: nats:2.11-alpine
-    command: ["-js", "-m", "8222"]
+    # 認証必須（deploy/nats.conf.tmpl）。パスワードは .env から注入し、
+    # 生成した設定はコンテナ内 /tmp にのみ置く。監視ポート8222は公開しない
+    # （コンテナ内でのみ有効。検知は API の /v1/wake/<muse> を使う）。
+    entrypoint: ["/bin/sh", "-c", "sed -e \"s/__API_PASSWORD__/$${NATS_API_PASSWORD}/\" -e \"s/__LISTENER_PASSWORD__/$${NATS_LISTENER_PASSWORD}/\" /tmpl/nats.conf.tmpl > /tmp/nats.conf && exec nats-server -c /tmp/nats.conf"]
+    environment:
+      NATS_API_PASSWORD: ${NATS_API_PASSWORD:?set NATS_API_PASSWORD in .env}
+      NATS_LISTENER_PASSWORD: ${NATS_LISTENER_PASSWORD:?set NATS_LISTENER_PASSWORD in .env}
     ports:
       - "127.0.0.1:4222:4222"
-      - "127.0.0.1:8222:8222"
     volumes:
+      - ./deploy:/tmpl:ro
       - nats-data:/data
     restart: unless-stopped
 
@@ -27,6 +33,9 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://muse_mail:${POSTGRES_PASSWORD}@postgres:5432/muse_mail
       NATS_URL: nats://nats:4222
+      NATS_USER: api
+      NATS_PASSWORD: ${NATS_API_PASSWORD}
+      MUSE_MAIL_RELAY_INTERVAL_SEC: "5"
       # Museごとのトークン対応表は /data/muse_tokens.json（0600）に置く。
       TOKEN_FILE: /data/muse_tokens.json
     ports:

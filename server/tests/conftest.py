@@ -22,12 +22,14 @@ TOKENS = {"alice": "token-alice-secret", "bob": "token-bob-secret",
 class FakePublisher:
     def __init__(self, fail: bool = False):
         self.sent: list[tuple[str, dict]] = []
+        self.msg_ids: list[str | None] = []
         self.fail = fail
 
-    def publish(self, subject: str, payload: dict) -> None:
+    def publish(self, subject: str, payload: dict, msg_id: str | None = None) -> None:
         if self.fail:
             raise ConnectionError("fake NATS down")
         self.sent.append((subject, payload))
+        self.msg_ids.append(msg_id)
 
 
 @pytest.fixture()

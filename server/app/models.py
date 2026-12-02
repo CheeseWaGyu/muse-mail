@@ -69,6 +69,8 @@ class OutboxEvent(Base):
     subject: Mapped[str] = mapped_column(String(256), nullable=False)
     payload: Mapped[str] = mapped_column(Text, nullable=False)
     published: Mapped[bool] = mapped_column(nullable=False, default=False)
+    publish_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    dead: Mapped[bool] = mapped_column(nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_now
     )

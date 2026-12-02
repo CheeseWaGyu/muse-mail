@@ -21,8 +21,8 @@ def test_recipient_only_reads_body(client):
     mail_id = send(client).json()["mail_id"]
     assert client.get(f"/v1/mails/{mail_id}", headers=auth("bob")).status_code == 200
     # 送信者でも他人の受信箱は読めない。本文取得は宛先本人のみ。
-    assert client.get(f"/v1/mails/{mail_id}", headers=auth("alice")).status_code == 403
-    assert client.get(f"/v1/mails/{mail_id}", headers=auth("carol")).status_code == 403
+    assert client.get(f"/v1/mails/{mail_id}", headers=auth("alice")).status_code == 404
+    assert client.get(f"/v1/mails/{mail_id}", headers=auth("carol")).status_code == 404
     assert client.get("/v1/mails/nope", headers=auth("bob")).status_code == 404
 
 
@@ -69,7 +69,7 @@ def test_send_succeeds_when_nats_down_and_outbox_keeps_event(client):
 
 
 def test_idempotency_key_prevents_duplicate_send(client):
-    headers = {**auth("alice"), "Idempotency-Key": "key-1"}
+    headers = {**auth("alice"), "Idempotency-Key": "key-0001"}
     payload = {"to": "bob", "subject": "s", "body": "b"}
     first = client.post("/v1/mails", json=payload, headers=headers)
     second = client.post("/v1/mails", json=payload, headers=headers)
@@ -108,7 +108,7 @@ def test_mark_as_read_is_idempotent(client):
     read_events = [s for s in client.fake_publisher.sent
                    if s[0] == "muse.events.mail.read"]
     assert len(read_events) == 1  # 既読イベントは1回だけ
-    assert client.post(f"/v1/mails/{mail_id}/read", headers=auth("alice")).status_code == 403
+    assert client.post(f"/v1/mails/{mail_id}/read", headers=auth("alice")).status_code == 404
 
 
 # (e) 返信のスレッド継承 --------------------------------------------------------
@@ -127,7 +127,7 @@ def test_reply_inherits_thread_and_marks_original(client):
     assert thread.status_code == 200
     assert len(thread.json()["mails"]) == 2
     assert client.get(f"/v1/threads/{original['thread_id']}",
-                      headers=auth("carol")).status_code == 403
+                      headers=auth("carol")).status_code == 404
 
 
 # (f) 重複イベントの二重処理防止 ----------------------------------------------

@@ -36,6 +36,7 @@ COPY requirements.txt /srv/requirements.txt
 RUN pip install --no-cache-dir -r /srv/requirements.txt
 
 COPY app /srv/app
+COPY nats.conf.tmpl /srv/nats.conf.tmpl
 COPY run.sh /run.sh
 RUN chmod a+x /run.sh
 

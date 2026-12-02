@@ -1,0 +1,35 @@
+# muse-mail 用 NATS Server 設定テンプレート（監査対応: 認証必須）。
+# __API_PASSWORD__ / __LISTENER_PASSWORD__ は起動時に実パスワードへ置換される
+# （run.sh / docker-compose の entrypoint が 0600 のファイル・環境変数から注入。
+#   パスワード自体をこのファイルやリポジトリに書いてはいけない）。
+port: 4222
+
+# 監視ポートはコンテナ/ホスト内部のみ。外部公開しない（認証の仕組みがないため）。
+http_port: 8222
+
+jetstream {
+  store_dir: /data/jetstream
+}
+
+authorization {
+  users: [
+    {
+      user: "api"
+      password: "__API_PASSWORD__"
+      permissions: {
+        # Mail API: イベント発行と JetStream 管理APIのみ
+        publish: ["muse.>", "$JS.API.>"]
+        subscribe: ["_INBOX.>", "$JS.API.>"]
+      }
+    },
+    {
+      user: "listener"
+      password: "__LISTENER_PASSWORD__"
+      permissions: {
+        # Listener/Consumer 用: 購読と ACK・Consumer API のみ。本文はAPI経由で読む
+        publish: ["$JS.API.>", "$JS.ACK.>", "_INBOX.>"]
+        subscribe: ["muse.mail.>", "muse.events.>", "$JS.API.>", "_INBOX.>"]
+      }
+    }
+  ]
+}

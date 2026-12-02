@@ -23,8 +23,8 @@ ha-muse-automation-mcp と同じ **HAアドオン** の形で入れる。
    - `muse_tokens.json not found` の警告が出たら 3. の配置漏れ
 5. **Tailscale Service を作成**（Music Assistant と同じ方式）
    - Service名: `muse-mail` → 転送先 `http://127.0.0.1:8090`
-   - 監視ポート 8222 は Service にせず、tailnet 上のマシンアドレス直通で使う
-     （Muse のVMからの到達確認は Muse 側で行う）
+   - 監視ポート 8222 は公開しない（監査対応。検知は API の
+     `/v1/wake/<muse名>` エンドポイントで代替する）
 
 ## Muse の作業（起動後）
 
@@ -37,7 +37,7 @@ ha-muse-automation-mcp と同じ **HAアドオン** の形で入れる。
 
 ## 注意
 
-- ポート 8090/4222/8222 はホストに公開される。**LANやインターネットへ
+- ポート 8090/4222 はホストに公開される（4222はNATS認証あり）。**LANやインターネットへ
   直接晒さず、Tailscale経由でのみ使う**こと（ファイアウォール前提は
   ha-automation MCP と同じ）。
 - アドオンのアプリコードは `server/app` のコピー（`muse_mail/app`）。

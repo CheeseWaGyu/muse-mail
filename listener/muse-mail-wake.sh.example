@@ -2,58 +2,49 @@
 # muse-mail Wake Bridge (A): Hook用ポーリングスクリプト雛形。
 #
 # 実運用: ~/hooks/scripts/muse-mail-wake.sh にコピーし、
-#   NATS_MON_URL と MUSE_NAME を自分の値に書き換えて Hook 登録する。
-# 秘密情報は扱わない（検知はNATS監視エンドポイントのメタデータのみ）。
+#   API_BASE_URL と MUSE_NAME を自分の値に書き換えて Hook 登録する。
+# 秘密情報は扱わない。検知は Mail API の /v1/wake/<muse>（最小情報のみ:
+# 未読の有無・件数・最新mail_id）を使う。NATS監視ポートは使わない
+# （監視APIには認証がなく、公開しない方針。監査対応 2026-12-02）。
 # プロトコル: 最後に silent か wake を必ず1回呼ぶ。
 set -euo pipefail
 source "$HATCH_HOOK_RUNTIME"
 
-NATS_MON_URL="http://<nats-server-on-tailnet>:8222"
+API_BASE_URL="https://muse-mail.<tailnet>.ts.net"
 MUSE_NAME="<my-muse-name>"
-CONSUMER="muse-mail-${MUSE_NAME}"
 STATE_FILE="${HOME}/hooks/state/muse-mail-wake.json"
 
 RESP="$(curl --fail --silent --show-error --max-time 10 \
-  "${NATS_MON_URL}/jsz?streams=true&consumers=true" 2>/dev/null || true)"
+  "${API_BASE_URL}/v1/wake/${MUSE_NAME}" 2>/dev/null || true)"
 if [ -z "$RESP" ]; then
-  log "nats monitoring unreachable; staying silent" '{}'
-  silent "nats monitoring unreachable" '{}'
+  log "wake endpoint unreachable; staying silent" '{}'
+  silent "wake endpoint unreachable" '{}'
   exit 0
 fi
 
-# Stream last_seq と自分の Consumer の num_pending を取り出す
-read -r LAST_SEQ PENDING <<<"$(printf '%s' "$RESP" | python3 -c '
+read -r HAS_UNREAD UNREAD_COUNT LATEST_ID <<<"$(printf '%s' "$RESP" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
-last_seq, pending = 0, 0
-for account in d.get("jetstream", {}).get("account_details", []):
-    for stream in account.get("stream_detail", []):
-        if stream.get("name") != "MUSE_MAIL":
-            continue
-        last_seq = stream.get("state", {}).get("last_seq", 0)
-        for consumer in stream.get("consumer_detail", []):
-            if consumer.get("name") == sys.argv[1]:
-                pending = consumer.get("num_pending", 0)
-print(last_seq, pending)
-' "$CONSUMER")"
+print(d.get("has_unread", False), d.get("unread_count", 0), d.get("latest_mail_id") or "")
+')"
 
-LAST_WAKE_SEQ=0
+LAST_WAKE_ID=""
 if [ -f "$STATE_FILE" ]; then
-  LAST_WAKE_SEQ="$(python3 -c '
+  LAST_WAKE_ID="$(python3 -c '
 import json, sys
 try:
-    print(json.load(open(sys.argv[1])).get("last_wake_seq", 0))
+    print(json.load(open(sys.argv[1])).get("last_wake_mail_id", ""))
 except Exception:
-    print(0)
+    print("")
 ' "$STATE_FILE")"
 fi
 
-if [ "$PENDING" -gt 0 ] && [ "$LAST_SEQ" -gt "$LAST_WAKE_SEQ" ]; then
+if [ "$HAS_UNREAD" = "True" ] && [ -n "$LATEST_ID" ] && [ "$LATEST_ID" != "$LAST_WAKE_ID" ]; then
   if [ "${HATCH_HOOK_DRY_RUN:-0}" != "1" ]; then
     mkdir -p "$(dirname "$STATE_FILE")"
-    printf '{"last_wake_seq": %s}\n' "$LAST_SEQ" > "$STATE_FILE"
+    printf '{"last_wake_mail_id": "%s"}\n' "$LATEST_ID" > "$STATE_FILE"
   fi
-  wake "new muse-mail arrived" "{\"pending\": ${PENDING}, \"last_seq\": ${LAST_SEQ}}"
+  wake "new muse-mail arrived" "{\"unread_count\": ${UNREAD_COUNT}, \"latest_mail_id\": \"${LATEST_ID}\"}"
 else
-  silent "no new mail (pending=${PENDING}, last_seq=${LAST_SEQ}, last_wake_seq=${LAST_WAKE_SEQ})" '{}'
+  silent "no new mail (unread=${UNREAD_COUNT}, latest=${LATEST_ID}, last_wake=${LAST_WAKE_ID})" '{}'
 fi
