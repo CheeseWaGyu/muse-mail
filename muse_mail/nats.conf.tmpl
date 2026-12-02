@@ -1,10 +1,14 @@
-# muse-mail 用 NATS Server 設定テンプレート（監査対応: 認証必須）。
+# muse-mail 用 NATS Server 設定テンプレート（監査対応: 認証必須・権限最小化）。
 # __API_PASSWORD__ / __LISTENER_PASSWORD__ は起動時に実パスワードへ置換される
 # （run.sh / docker-compose の entrypoint が 0600 のファイル・環境変数から注入。
 #   パスワード自体をこのファイルやリポジトリに書いてはいけない）。
+#
+# 前提: NATSはアドオン/Composeの内部ネットワークでのみ到達可能にする
+# （ホストへポート公開しない）。外部のListenerが直接購読する必要が生じたら、
+# TLS有効化とTailscale ACLをセットで別途決めること（監査対応 2026-12-02）。
 port: 4222
 
-# 監視ポートはコンテナ/ホスト内部のみ。外部公開しない（認証の仕組みがないため）。
+# 監視ポートは内部のみ。外部公開しない（認証の仕組みがないため）。
 http_port: 8222
 
 jetstream {
@@ -17,18 +21,27 @@ authorization {
       user: "api"
       password: "__API_PASSWORD__"
       permissions: {
-        # Mail API: イベント発行と JetStream 管理APIのみ
-        publish: ["muse.>", "$JS.API.>"]
-        subscribe: ["_INBOX.>", "$JS.API.>"]
+        # Mail API: イベント発行 + Stream作成/参照だけに限定する
+        publish: [
+          "muse.mail.>", "muse.events.>",
+          "$JS.API.STREAM.CREATE.MUSE_MAIL", "$JS.API.STREAM.INFO.MUSE_MAIL"
+        ]
+        subscribe: ["_INBOX.>"]
       }
     },
     {
       user: "listener"
       password: "__LISTENER_PASSWORD__"
       permissions: {
-        # Listener/Consumer 用: 購読と ACK・Consumer API のみ。本文はAPI経由で読む
-        publish: ["$JS.API.>", "$JS.ACK.>", "_INBOX.>"]
-        subscribe: ["muse.mail.>", "muse.events.>", "$JS.API.>", "_INBOX.>"]
+        # Listener/Consumer 用: 自分宛てConsumerの作成・取得・ACKだけに限定する
+        publish: [
+          "$JS.API.CONSUMER.CREATE.MUSE_MAIL.muse-mail-*",
+          "$JS.API.CONSUMER.DURABLE.CREATE.MUSE_MAIL.muse-mail-*",
+          "$JS.API.CONSUMER.INFO.MUSE_MAIL.muse-mail-*",
+          "$JS.API.CONSUMER.MSG.NEXT.MUSE_MAIL.muse-mail-*",
+          "$JS.ACK.>"
+        ]
+        subscribe: ["muse.mail.>", "muse.events.>", "_INBOX.>"]
       }
     }
   ]

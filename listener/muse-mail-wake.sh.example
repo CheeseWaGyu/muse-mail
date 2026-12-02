@@ -4,7 +4,7 @@
 # 実運用: ~/hooks/scripts/muse-mail-wake.sh にコピーし、
 #   API_BASE_URL と MUSE_NAME を自分の値に書き換えて Hook 登録する。
 # 秘密情報は扱わない。検知は Mail API の /v1/wake/<muse>（最小情報のみ:
-# 未読の有無・件数・最新mail_id）を使う。NATS監視ポートは使わない
+# 未読の有無・変化検知用etagのみ）を使う。NATS監視ポートは使わない
 # （監視APIには認証がなく、公開しない方針。監査対応 2026-12-02）。
 # プロトコル: 最後に silent か wake を必ず1回呼ぶ。
 set -euo pipefail
@@ -22,29 +22,29 @@ if [ -z "$RESP" ]; then
   exit 0
 fi
 
-read -r HAS_UNREAD UNREAD_COUNT LATEST_ID <<<"$(printf '%s' "$RESP" | python3 -c '
+read -r HAS_UNREAD ETAG <<<"$(printf '%s' "$RESP" | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
-print(d.get("has_unread", False), d.get("unread_count", 0), d.get("latest_mail_id") or "")
+print(d.get("has_unread", False), d.get("wake_etag") or "")
 ')"
 
-LAST_WAKE_ID=""
+LAST_ETAG=""
 if [ -f "$STATE_FILE" ]; then
-  LAST_WAKE_ID="$(python3 -c '
+  LAST_ETAG="$(python3 -c '
 import json, sys
 try:
-    print(json.load(open(sys.argv[1])).get("last_wake_mail_id", ""))
+    print(json.load(open(sys.argv[1])).get("last_wake_etag", ""))
 except Exception:
     print("")
 ' "$STATE_FILE")"
 fi
 
-if [ "$HAS_UNREAD" = "True" ] && [ -n "$LATEST_ID" ] && [ "$LATEST_ID" != "$LAST_WAKE_ID" ]; then
+if [ "$HAS_UNREAD" = "True" ] && [ -n "$ETAG" ] && [ "$ETAG" != "$LAST_ETAG" ]; then
   if [ "${HATCH_HOOK_DRY_RUN:-0}" != "1" ]; then
     mkdir -p "$(dirname "$STATE_FILE")"
-    printf '{"last_wake_mail_id": "%s"}\n' "$LATEST_ID" > "$STATE_FILE"
+    printf '{"last_wake_etag": "%s"}\n' "$ETAG" > "$STATE_FILE"
   fi
-  wake "new muse-mail arrived" "{\"unread_count\": ${UNREAD_COUNT}, \"latest_mail_id\": \"${LATEST_ID}\"}"
+  wake "new muse-mail arrived" "{\"wake_etag\": \"${ETAG}\"}"
 else
-  silent "no new mail (unread=${UNREAD_COUNT}, latest=${LATEST_ID}, last_wake=${LAST_WAKE_ID})" '{}'
+  silent "no new mail (has_unread=${HAS_UNREAD}, etag=${ETAG}, last_etag=${LAST_ETAG})" '{}'
 fi

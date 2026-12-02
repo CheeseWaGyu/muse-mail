@@ -24,7 +24,32 @@ from .models import DeliveryLog, Mail, MailStatus, OutboxEvent
 from .nats_client import Publisher
 
 MAX_PUBLISH_ATTEMPTS = int(os.environ.get("OUTBOX_MAX_ATTEMPTS", "10"))
+# DLQ入りは「回数」だけでなく「経過時間」も条件にする（監査対応:
+# 5秒間隔リレーで10回失敗≒50秒の一時障害で恒久DLQ入りするのを防ぐ）。
+DEAD_AFTER_SEC = int(os.environ.get("OUTBOX_DEAD_AFTER_SEC", "3600"))
 _relay_lock = threading.Lock()
+
+
+def _age_sec(event: OutboxEvent) -> float:
+    from datetime import datetime, timezone
+    created = event.created_at
+    if created is None:
+        return 0.0
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - created).total_seconds()
+
+
+def requeue_dead(session: Session) -> int:
+    """DLQ入りイベントを再投入可能に戻す（復旧操作）。戻した件数を返す。"""
+    dead = session.query(OutboxEvent).filter(OutboxEvent.dead.is_(True)).all()
+    for event in dead:
+        event.dead = False
+        event.publish_attempts = 0
+        session.add(DeliveryLog(mail_id=event.mail_id, event="requeued",
+                                detail=f"outbox event {event.event_id} requeued from DLQ"))
+    session.commit()
+    return len(dead)
 
 
 def relay_outbox(session: Session, publisher: Publisher, limit: int = 100) -> int:
@@ -48,11 +73,12 @@ def _relay_locked(session: Session, publisher: Publisher, limit: int) -> int:
             publisher.publish(event.subject, json.loads(event.payload),
                               msg_id=event.event_id)
         except Exception:
-            if event.publish_attempts >= MAX_PUBLISH_ATTEMPTS:
+            if event.publish_attempts >= MAX_PUBLISH_ATTEMPTS \
+                    and _age_sec(event) >= DEAD_AFTER_SEC:
                 event.dead = True
                 session.add(DeliveryLog(
                     mail_id=event.mail_id, event="dead_letter",
-                    detail=f"outbox event {event.event_id} exceeded {MAX_PUBLISH_ATTEMPTS} attempts"))
+                    detail=f"outbox event {event.event_id}: {event.publish_attempts} attempts over {int(_age_sec(event))}s"))
             session.commit()
             continue  # 残して次回再送する（メール保存自体は成功済み）
         event.published = True

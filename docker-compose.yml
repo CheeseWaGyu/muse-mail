@@ -8,8 +8,7 @@ services:
     environment:
       NATS_API_PASSWORD: ${NATS_API_PASSWORD:?set NATS_API_PASSWORD in .env}
       NATS_LISTENER_PASSWORD: ${NATS_LISTENER_PASSWORD:?set NATS_LISTENER_PASSWORD in .env}
-    ports:
-      - "127.0.0.1:4222:4222"
+    # ポートは公開しない（APIからはサービス名で内部到達するのみ）
     volumes:
       - ./deploy:/tmpl:ro
       - nats-data:/data

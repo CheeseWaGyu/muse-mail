@@ -82,7 +82,15 @@ def _relay_loop() -> None:
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
-    validate_tokens()  # 不正なトークンファイルでは起動しない（値はログに出ない）
+    # TOKEN_FILE が指定されているのに無い/空なら起動失敗にする（監査対応:
+    # 配置漏れのまま「起動状態」にならないようにする）。未指定は開発用に許す。
+    if os.environ.get("TOKEN_FILE"):
+        tokens = validate_tokens()
+        if not tokens:
+            raise RuntimeError(
+                "TOKEN_FILE is set but no tokens are loaded; refusing to start")
+    else:
+        validate_tokens()
     init_db()
     thread = None
     if RELAY_INTERVAL_SEC > 0:
@@ -96,12 +104,54 @@ app = FastAPI(title="muse-mail", version="0.3.0-phase1.1", lifespan=_lifespan)
 app.state.publisher: Publisher = default_publisher()
 
 
-@app.middleware("http")
-async def _request_size_limit(request: Request, call_next):
-    length = request.headers.get("content-length")
-    if length is not None and length.isdigit() and int(length) > MAX_REQUEST_BYTES:
-        return JSONResponse(status_code=413, content={"detail": "request too large"})
-    return await call_next(request)
+class _BodySizeLimitMiddleware:
+    """実バイト数でリクエストボディ上限を強制するASGIミドルウェア（監査対応）。
+
+    Content-Length の有無や chunked 転送に依存しない。ボディを上限+αまで
+    先読みして数え、超えたらアプリを呼ばず 413 を返す。先読み分は
+    上限以下ならそのままアプリへ再生するので、メモリ使用も上限で頭打ちになる。
+    """
+
+    def __init__(self, app, max_bytes: int) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] not in ("POST", "PUT", "PATCH"):
+            await self.app(scope, receive, send)
+            return
+        buffered: list[dict] = []
+        total = 0
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            if message["type"] != "http.request":
+                buffered.append(message)
+                continue
+            total += len(message.get("body", b""))
+            if total > self.max_bytes:
+                body = b'{"detail":"request too large"}'
+                await send({"type": "http.response.start", "status": 413,
+                            "headers": [(b"content-type", b"application/json"),
+                                        (b"content-length", str(len(body)).encode())]})
+                await send({"type": "http.response.body", "body": body})
+                return
+            buffered.append(message)
+            if not message.get("more_body", False):
+                break
+
+        queue = list(buffered)
+
+        async def replay_receive():
+            if queue:
+                return queue.pop(0)
+            return await receive()
+
+        await self.app(scope, replay_receive, send)
+
+
+app.add_middleware(_BodySizeLimitMiddleware, max_bytes=MAX_REQUEST_BYTES)
 
 
 def _rate_limit(caller: str, action: str) -> None:
@@ -205,13 +255,15 @@ def readyz(session: Session = Depends(get_session)):
     """深い健全性確認（監査対応）。秘密情報は返さない。
 
     DB接続、トークンファイルの検証結果（件数のみ）、Outboxの滞留/DLQ件数を返す。
-    NATS自体の疎通は Outbox の published 状況で間接的に分かる。
+    DB障害時は後続クエリを実行せず、その場で503 JSONを返す。
     """
     try:
         session.execute(sql_text("SELECT 1"))
-        db_ok = True
     except Exception:
-        db_ok = False
+        session.rollback()
+        return JSONResponse(status_code=503, content={
+            "ready": False, "db": False, "token_file": False,
+            "token_count": 0, "outbox_pending": None, "outbox_dead": None})
     try:
         token_count = len(validate_tokens())
         tokens_ok = token_count > 0
@@ -220,32 +272,72 @@ def readyz(session: Session = Depends(get_session)):
     pending = session.query(OutboxEvent).filter(
         OutboxEvent.published.is_(False), OutboxEvent.dead.is_(False)).count()
     dead = session.query(OutboxEvent).filter(OutboxEvent.dead.is_(True)).count()
-    ready = db_ok and tokens_ok
+    ready = tokens_ok
     return JSONResponse(status_code=200 if ready else 503, content={
-        "ready": ready, "db": db_ok, "token_file": tokens_ok,
+        "ready": ready, "db": True, "token_file": tokens_ok,
         "token_count": token_count, "outbox_pending": pending, "outbox_dead": dead,
     })
 
 
-@app.get("/v1/wake/{muse_name}")
-def wake_check(muse_name: str, session: Session = Depends(get_session)):
-    """Wake Bridge（A）用の最小情報エンドポイント（監査対応で新設）。
+# Wake検知の変化シグナル用ソルト（プロセス起動ごとに生成される。
+# 再起動で1回だけ余分にwakeするのは許容する）
+_WAKE_SALT = uuid.uuid4().hex
+_wake_limiter = _RateLimiter(int(os.environ.get("MUSE_MAIL_WAKE_RATE_PER_MIN", "60")))
 
-    Hookスクリプトは秘密情報を持てないため、検知専用に
-    「未読があるか・何件か・最新seq相当（最新mailの作成順）」だけを返す。
-    本文・件名・送信者は返さない。NATS監視ポート(8222)は外部公開しない。
+
+@app.get("/v1/wake/{muse_name}")
+def wake_check(muse_name: str, request: Request,
+               session: Session = Depends(get_session)):
+    """Wake Bridge（A）用の最小情報エンドポイント。
+
+    Hookスクリプトは秘密情報を持てないため無認証だが、返す情報は
+    「未読があるか」と「変化検知用の不透明な etag」だけに絞る（監査対応:
+    mail_id そのものや件数は返さない）。etag は最新未読の mail_id を
+    ソルト付きハッシュにしたもので、値から mail_id は復元できない。
+    集計は COUNT と LIMIT 1 で行い、全件取得はしない。IP単位の
+    レート制限つき。残存する情報漏れは「未読の有無と変化のタイミング」
+    のみで、tailnet ACL と併せて許容する前提（docs/AUDIT_RESPONSE.md）。
     """
+    client_host = request.client.host if request.client else "unknown"
+    if not _wake_limiter.check(f"wake:{client_host}"):
+        raise HTTPException(status_code=429, detail="rate limit exceeded")
     if muse_name not in known_muses():
         raise HTTPException(status_code=404, detail="unknown muse")
-    unread = (
+    import hashlib
+
+    count = (
         session.query(Mail)
         .filter(Mail.to_muse == muse_name, Mail.status.in_(sorted(UNREAD_STATUSES)))
-        .order_by(Mail.created_at.desc())
-        .all()
+        .count()
     )
-    latest = unread[0].mail_id if unread else None
-    return {"muse": muse_name, "has_unread": len(unread) > 0,
-            "unread_count": len(unread), "latest_mail_id": latest}
+    latest_id = None
+    if count:
+        row = (
+            session.query(Mail.mail_id)
+            .filter(Mail.to_muse == muse_name,
+                    Mail.status.in_(sorted(UNREAD_STATUSES)))
+            .order_by(Mail.created_at.desc())
+            .limit(1)
+            .first()
+        )
+        latest_id = row[0] if row else None
+    etag = hashlib.sha256(
+        f"{_WAKE_SALT}:{muse_name}:{latest_id}:{count}".encode()).hexdigest()[:32]
+    return {"muse": muse_name, "has_unread": count > 0, "wake_etag": etag}
+
+
+@app.post("/v1/admin/outbox/requeue")
+def admin_requeue_dead(
+    caller: str = Depends(authenticate),
+    session: Session = Depends(get_session),
+):
+    """DLQ入りイベントの再投入（復旧操作、監査対応）。認証必須。
+
+    dead を解除し試行回数をリセットする。以後は常駐リレーが再送を試みる。
+    """
+    from .outbox import requeue_dead
+    count = requeue_dead(session)
+    return {"requeued": count, "by": caller}
 
 
 @app.post("/v1/mails", status_code=201)
@@ -271,8 +363,9 @@ def send_mail(
             .first()
         )
         if existing is not None:
-            if (existing.to_muse, existing.subject, existing.body) != \
-                    (req.to, req.subject, req.body):
+            if (existing.to_muse, existing.subject, existing.body,
+                    existing.priority) != \
+                    (req.to, req.subject, req.body, req.priority):
                 raise HTTPException(
                     status_code=409,
                     detail="Idempotency-Key already used with a different payload")
@@ -361,6 +454,10 @@ def reply_mail(
     original = _get_mail_or_404(session, mail_id)
     if original.to_muse != caller:
         raise _hidden(True)
+    subject = req.subject or (
+        original.subject if original.subject.startswith("Re: ")
+        else f"Re: {original.subject}"
+    )
     if idempotency_key:
         existing = (
             session.query(Mail)
@@ -369,15 +466,12 @@ def reply_mail(
             .first()
         )
         if existing is not None:
-            if existing.thread_id != original.thread_id or existing.body != req.body:
+            if (existing.thread_id, existing.body, existing.subject) != \
+                    (original.thread_id, req.body, subject):
                 raise HTTPException(
                     status_code=409,
                     detail="Idempotency-Key already used with a different payload")
             return _mail_dict(existing)
-    subject = req.subject or (
-        original.subject if original.subject.startswith("Re: ")
-        else f"Re: {original.subject}"
-    )
     reply = Mail(
         mail_id=_new_id("mail"),
         thread_id=original.thread_id,  # スレッド継承

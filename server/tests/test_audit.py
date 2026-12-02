@@ -79,16 +79,20 @@ def test_existence_hiding_for_status(client):
 
 
 def test_wake_endpoint_minimal_info(client):
-    send(client)
+    mail_id = send(client).json()["mail_id"]
     resp = client.get("/v1/wake/bob")  # 認証なし（Hook検知専用）
     assert resp.status_code == 200
     data = resp.json()
-    assert data["has_unread"] is True and data["unread_count"] == 1
-    assert set(data) == {"muse", "has_unread", "unread_count", "latest_mail_id"}
+    # mail_id自体も件数も返さない。不透明なetagだけが変化シグナル
+    assert data["has_unread"] is True
+    assert set(data) == {"muse", "has_unread", "wake_etag"}
+    assert mail_id not in str(data)
+    etag1 = data["wake_etag"]
+    assert client.get("/v1/wake/bob").json()["wake_etag"] == etag1  # 変化なしなら同じ
     assert client.get("/v1/wake/nobody").status_code == 404
-    mail_id = data["latest_mail_id"]
     client.post(f"/v1/mails/{mail_id}/read", headers=auth("bob"))
-    assert client.get("/v1/wake/bob").json()["has_unread"] is False
+    after = client.get("/v1/wake/bob").json()
+    assert after["has_unread"] is False and after["wake_etag"] != etag1
 
 
 def test_readyz(client):
@@ -115,10 +119,19 @@ def test_outbox_dead_letter_after_max_attempts(client, monkeypatch):
     from app.db import SessionLocal
     session = SessionLocal()
     try:
+        # 経過時間条件: 作りたては回数を超えてもDLQ入りしない
         for _ in range(3):
             assert outbox.relay_outbox(session, client.fake_publisher) == 0
         from app.models import OutboxEvent
         event = session.query(OutboxEvent).filter_by(mail_id=mail_id).one()
+        assert event.dead is False
+        # 作成時刻を過去にずらすとDLQ入りする
+        from datetime import datetime, timedelta, timezone
+        event.created_at = datetime.now(timezone.utc) - timedelta(hours=2)
+        session.commit()
+        outbox.DEAD_AFTER_SEC = 3600
+        assert outbox.relay_outbox(session, client.fake_publisher) == 0
+        session.refresh(event)
         assert event.dead is True and event.published is False
         # DLQ入りしたものはもう拾わない
         assert outbox.relay_outbox(session, client.fake_publisher) == 0
@@ -140,3 +153,58 @@ def test_rate_limit_on_send(client, monkeypatch):
     assert send(client).status_code == 201
     assert send(client).status_code == 201
     assert send(client).status_code == 429
+
+
+def test_requeue_dead_endpoint(client):
+    client.fake_publisher.fail = True
+    mail_id = send(client).json()["mail_id"]
+    from app.db import SessionLocal
+    from app.models import OutboxEvent
+    session = SessionLocal()
+    try:
+        event = session.query(OutboxEvent).filter_by(mail_id=mail_id).one()
+        event.dead = True
+        session.commit()
+    finally:
+        session.close()
+    assert client.post("/v1/admin/outbox/requeue").status_code == 401
+    resp = client.post("/v1/admin/outbox/requeue", headers=auth("alice"))
+    assert resp.status_code == 200 and resp.json()["requeued"] == 1
+    client.fake_publisher.fail = False
+    from app.outbox import relay_outbox
+    session = SessionLocal()
+    try:
+        assert relay_outbox(session, client.fake_publisher) == 1
+    finally:
+        session.close()
+
+
+def test_chunked_body_size_limit(client):
+    """Content-Lengthなし（chunked）でも実バイト数で413になる。"""
+    def gen():
+        yield b'{"to":"bob","subject":"s","body":"'
+        yield b"x" * 300_000
+        yield b'"}'
+    resp = client.post("/v1/mails", content=gen(),
+                       headers={**auth("alice"), "Content-Type": "application/json"})
+    assert resp.status_code == 413
+
+
+def test_idempotency_key_scoped_per_sender(client):
+    """同じキーでも送信者が違えば衝突しない（複合一意制約）。"""
+    h = {"Idempotency-Key": "shared-key-1"}
+    a = client.post("/v1/mails", json={"to": "bob", "subject": "s", "body": "b"},
+                    headers={**auth("alice"), **h})
+    b = client.post("/v1/mails", json={"to": "alice", "subject": "s", "body": "b"},
+                    headers={**auth("bob"), **h})
+    assert a.status_code == 201 and b.status_code == 201
+    assert a.json()["mail_id"] != b.json()["mail_id"]
+
+
+def test_idempotency_priority_mismatch_is_409(client):
+    headers = {**auth("alice"), "Idempotency-Key": "prio-key-1"}
+    client.post("/v1/mails", json={"to": "bob", "subject": "s", "body": "b",
+                                   "priority": "normal"}, headers=headers)
+    resp = client.post("/v1/mails", json={"to": "bob", "subject": "s", "body": "b",
+                                          "priority": "high"}, headers=headers)
+    assert resp.status_code == 409

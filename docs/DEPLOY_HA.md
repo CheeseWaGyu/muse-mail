@@ -20,7 +20,8 @@ ha-muse-automation-mcp と同じ **HAアドオン** の形で入れる。
 4. **アドオンを起動**し、ログに以下が出ることを確認:
    - `Starting NATS JetStream`
    - `Starting muse-mail API on :8090`
-   - `muse_tokens.json not found` の警告が出たら 3. の配置漏れ
+   - トークンファイル未配置だと API は起動を拒否する（fail-fast、監査対応）。
+     その場合は 3. の配置を確認してからアドオンを再起動すること
 5. **Tailscale Service を作成**（Music Assistant と同じ方式）
    - Service名: `muse-mail` → 転送先 `http://127.0.0.1:8090`
    - 監視ポート 8222 は公開しない（監査対応。検知は API の
@@ -37,7 +38,7 @@ ha-muse-automation-mcp と同じ **HAアドオン** の形で入れる。
 
 ## 注意
 
-- ポート 8090/4222 はホストに公開される（4222はNATS認証あり）。**LANやインターネットへ
+- ホストに公開されるのはポート 8090 のみ。NATS(4222)と監視(8222)はアドオン内部のみで、到達範囲の確認は不要になった（監査対応 2026-12-02）。**LANやインターネットへ
   直接晒さず、Tailscale経由でのみ使う**こと（ファイアウォール前提は
   ha-automation MCP と同じ）。
 - アドオンのアプリコードは `server/app` のコピー（`muse_mail/app`）。

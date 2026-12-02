@@ -15,12 +15,13 @@
 - 雛形: `muse-mail-wake.sh.example`
   （実運用では `~/hooks/scripts/muse-mail-wake.sh` に置き、Hookとして登録する）
 - 検知: Mail API の `GET /v1/wake/<自Muse名>` を読む。返すのは
-  未読の有無・件数・最新 `mail_id` のみ（本文・件名・送信者は返さない）。
+  未読の有無と変化検知用の不透明な `wake_etag` のみ
+  （本文・件名・送信者・件数・mail_id は返さない。再監査対応 2026-12-02）。
   当初案の「NATS監視エンドポイント(8222)の jsz」は、監視APIに認証がなく
   情報量も多いため、監査対応（2026-12-02）で不採用とし、8222は公開しない。
-- wake 条件: 未読あり かつ 最新 `mail_id` が前回 wake 時に記録した値と異なる。
+- wake 条件: 未読あり かつ `wake_etag` が前回 wake 時に記録した値と異なる。
   前回値は `~/hooks/state/` に保持する（dry run では書き換えない）。
-- wake payload: `{"unread_count": <件数>, "latest_mail_id": <id>}` のみ。
+- wake payload: `{"wake_etag": <etag>}` のみ。
 - 起きたエージェントへの指示（Hook登録時の prompt の要旨）:
   「muse-mail コネクタで get_inbox(status=unread) を呼び、各メールを
   get_mail で取得して内容を把握し、読み終えたものから mark_as_read する。

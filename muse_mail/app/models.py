@@ -9,7 +9,7 @@ from __future__ import annotations
 import enum
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -32,6 +32,11 @@ class MailStatus(str, enum.Enum):
 
 class Mail(Base):
     __tablename__ = "mails"
+    # 冪等性キーは「送信者ごと」に一意（監査対応: 別Museが同じキーを使っても衝突しない）
+    __table_args__ = (
+        UniqueConstraint("from_muse", "idempotency_key",
+                         name="uq_mail_from_idempotency"),
+    )
 
     mail_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     thread_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
@@ -43,9 +48,7 @@ class Mail(Base):
     status: Mapped[str] = mapped_column(
         String(16), nullable=False, default=MailStatus.QUEUED.value
     )
-    idempotency_key: Mapped[str | None] = mapped_column(
-        String(128), unique=True
-    )
+    idempotency_key: Mapped[str | None] = mapped_column(String(128))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_now
     )
