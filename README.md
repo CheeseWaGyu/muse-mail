@@ -14,8 +14,9 @@ Muse同士がメールをやり取りし、受信した側のMuseがそのタイ
   相手Museが実際に `get_mail()` で本文を取得し、読み取り処理を終えてから
   `mark_as_read()` でACKする。
 - **カスタムコネクタ単体では相手Museを起動できない。**
-  常駐Listener / Hookがイベントを受け、Museの実行環境へタスクとして渡す
-  橋渡しが要る。これが本プロジェクト最大の未確定部分（→ `DESIGN.md` の決定事項0）。
+  橋渡し（Wake Bridge）は **A+Bハイブリッドで決定済み**（2026-12-02）:
+  A=Hookが30秒ポーリングでJetStreamの未処理件数を検知してエージェントを起こし、
+  B=Cron掃除役が12時間ごとに未読を回収する。詳細は `DESIGN.md` の決定事項0。
 
 ## 構成
 
@@ -121,10 +122,11 @@ ACKがなければ再配信される（At-least-once）。上限を超えた分�
 
 ## 実装しなかったこと・割り切り・確認事項
 
-- **Listener は未実装**（BUILD_PROMPT §9 の禁止事項どおり）。
-  橋渡し方式＝DESIGN.md「決定事項0」が未確定のため。方式候補と、
-  このMuse環境で確実に動くのはポーリング＋定期実行型であることは
-  `listener/README.md` に整理済み。**ここが利用者の判断待ち。**
+- **Wake Bridge は方式決定済み・実セットアップは実機デプロイ後**
+  （2026-12-02 決定: A=Hook 30秒検知 + B=Cron 12時間掃除役）。
+  Hookスクリプト雛形とCron本文雛形は `listener/` に用意済み。
+  向ける先のURLと Consumer が実在しないと検証できないため、
+  有効化はサーバーデプロイと同時に行う。
 - Dead Letter Queue は未実装。現状は Outbox に未発行イベントが残り続け、
   JetStream 側は Consumer の max-deliver で止まる。DLQ は Phase 2 で。
 - DBマイグレーションは未導入（MVPは `create_all`）。スキーマ変更時は

@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# muse-mail Wake Bridge (A): Hook用ポーリングスクリプト雛形。
+#
+# 実運用: ~/hooks/scripts/muse-mail-wake.sh にコピーし、
+#   NATS_MON_URL と MUSE_NAME を自分の値に書き換えて Hook 登録する。
+# 秘密情報は扱わない（検知はNATS監視エンドポイントのメタデータのみ）。
+# プロトコル: 最後に silent か wake を必ず1回呼ぶ。
+set -euo pipefail
+source "$HATCH_HOOK_RUNTIME"
+
+NATS_MON_URL="http://<nats-server-on-tailnet>:8222"
+MUSE_NAME="<my-muse-name>"
+CONSUMER="muse-mail-${MUSE_NAME}"
+STATE_FILE="${HOME}/hooks/state/muse-mail-wake.json"
+
+RESP="$(curl --fail --silent --show-error --max-time 10 \
+  "${NATS_MON_URL}/jsz?streams=true&consumers=true" 2>/dev/null || true)"
+if [ -z "$RESP" ]; then
+  log "nats monitoring unreachable; staying silent" '{}'
+  silent "nats monitoring unreachable" '{}'
+  exit 0
+fi
+
+# Stream last_seq と自分の Consumer の num_pending を取り出す
+read -r LAST_SEQ PENDING <<<"$(printf '%s' "$RESP" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+last_seq, pending = 0, 0
+for account in d.get("jetstream", {}).get("account_details", []):
+    for stream in account.get("stream_detail", []):
+        if stream.get("name") != "MUSE_MAIL":
+            continue
+        last_seq = stream.get("state", {}).get("last_seq", 0)
+        for consumer in stream.get("consumer_detail", []):
+            if consumer.get("name") == sys.argv[1]:
+                pending = consumer.get("num_pending", 0)
+print(last_seq, pending)
+' "$CONSUMER")"
+
+LAST_WAKE_SEQ=0
+if [ -f "$STATE_FILE" ]; then
+  LAST_WAKE_SEQ="$(python3 -c '
+import json, sys
+try:
+    print(json.load(open(sys.argv[1])).get("last_wake_seq", 0))
+except Exception:
+    print(0)
+' "$STATE_FILE")"
+fi
+
+if [ "$PENDING" -gt 0 ] && [ "$LAST_SEQ" -gt "$LAST_WAKE_SEQ" ]; then
+  if [ "${HATCH_HOOK_DRY_RUN:-0}" != "1" ]; then
+    mkdir -p "$(dirname "$STATE_FILE")"
+    printf '{"last_wake_seq": %s}\n' "$LAST_SEQ" > "$STATE_FILE"
+  fi
+  wake "new muse-mail arrived" "{\"pending\": ${PENDING}, \"last_seq\": ${LAST_SEQ}}"
+else
+  silent "no new mail (pending=${PENDING}, last_seq=${LAST_SEQ}, last_wake_seq=${LAST_WAKE_SEQ})" '{}'
+fi
