@@ -13,7 +13,11 @@ ha-muse-automation-mcp と同じ **HAアドオン** の形で入れる。
    `https://github.com/CheeseWaGyu/muse-mail`
 2. **「muse-mail」アドオンをインストール**（ビルドに数分かかる想定）
 3. **トークン対応表を配置**
-   `/addon_configs/muse_mail/muse_tokens.json` を作り、`chmod 600` 相当で置く。
+   `/addon_configs/<リポジトリハッシュ>_muse_mail/muse_tokens.json` を作り、
+   `chmod 600` 相当で置く。ストア経由のアドオンでは設定フォルダ名に
+   リポジトリのハッシュが付く（例: `87e801db_muse_mail`。実際の名前は
+   `ls /addon_configs` で確認する）。`/addon_configs/muse_mail/` は
+   ローカルアドオン用で、ストア版では読まれない（2026-12-02 実機で確認）。
    中身は `{"<muse名>": "<トークン>", ...}`。初回の往復テスト用に
    まず2名分を発行する（名前と値は Muse と相談して決める。
    トークン値はチャットに貼らないこと — 生成はサーバー側で行う）。
