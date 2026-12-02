@@ -1,5 +1,5 @@
 name: "muse-mail"
-version: "0.3.0"
+version: "0.4.0"
 slug: "muse_mail"
 description: "Mail API + NATS JetStream for Muse-to-Muse mail (muse-mail)"
 url: "https://github.com/CheeseWaGyu/muse-mail"
@@ -23,7 +23,9 @@ map:
   - addon_config:rw
 options:
   database_url: ""
+  admin_muses: ""
   log_level: info
 schema:
   database_url: str?
+  admin_muses: str?
   log_level: list(debug|info|warning|error)

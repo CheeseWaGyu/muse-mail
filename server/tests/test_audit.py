@@ -155,7 +155,11 @@ def test_rate_limit_on_send(client, monkeypatch):
     assert send(client).status_code == 429
 
 
-def test_requeue_dead_endpoint(client):
+def test_requeue_dead_endpoint(client, monkeypatch):
+    monkeypatch.setenv("MUSE_MAIL_ADMIN_MUSES", "alice")
+    import app.main as main
+    monkeypatch.setattr(main.os, "environ", {**main.os.environ,
+                                             "MUSE_MAIL_ADMIN_MUSES": "alice"})
     client.fake_publisher.fail = True
     mail_id = send(client).json()["mail_id"]
     from app.db import SessionLocal
@@ -168,8 +172,15 @@ def test_requeue_dead_endpoint(client):
     finally:
         session.close()
     assert client.post("/v1/admin/outbox/requeue").status_code == 401
+    # 管理者allowlist外のMuseは実行できない
+    assert client.post("/v1/admin/outbox/requeue",
+                       headers=auth("bob")).status_code == 403
     resp = client.post("/v1/admin/outbox/requeue", headers=auth("alice"))
     assert resp.status_code == 200 and resp.json()["requeued"] == 1
+    history = client.get(f"/v1/mails/{mail_id}/status",
+                         headers=auth("alice")).json()["history"]
+    requeued = [h for h in history if h["event"] == "requeued"]
+    assert requeued and "alice" in requeued[0]["detail"]
     client.fake_publisher.fail = False
     from app.outbox import relay_outbox
     session = SessionLocal()
@@ -208,3 +219,32 @@ def test_idempotency_priority_mismatch_is_409(client):
     resp = client.post("/v1/mails", json={"to": "bob", "subject": "s", "body": "b",
                                           "priority": "high"}, headers=headers)
     assert resp.status_code == 409
+
+
+def test_migration_upgrades_old_schema(tmp_path, monkeypatch):
+    """旧スキーマ（列なし・単独一意）で作ったDBを init_db が移行できる。"""
+    import sqlite3
+    db_file = tmp_path / "old.db"
+    conn = sqlite3.connect(db_file)
+    conn.execute("CREATE TABLE outbox_events (event_id TEXT PRIMARY KEY, "
+                 "mail_id TEXT, subject TEXT, payload TEXT, published BOOLEAN, "
+                 "created_at DATETIME)")
+    conn.execute("CREATE TABLE mails (mail_id TEXT PRIMARY KEY, "
+                 "from_muse TEXT, idempotency_key TEXT UNIQUE)")
+    conn.commit()
+    conn.close()
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file}")
+    import sys
+    for name in list(sys.modules):
+        if name == "app" or name.startswith("app."):
+            del sys.modules[name]
+    import app.db as db
+    db.init_db()
+    conn = sqlite3.connect(db_file)
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(outbox_events)")]
+    assert "publish_attempts" in cols and "dead" in cols
+    indexes = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='mails'"
+    ).fetchall()
+    assert any("uq_mail_from_idempotency" in r[0] for r in indexes)
+    conn.close()

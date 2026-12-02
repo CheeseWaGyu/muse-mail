@@ -40,14 +40,23 @@ def _age_sec(event: OutboxEvent) -> float:
     return (datetime.now(timezone.utc) - created).total_seconds()
 
 
-def requeue_dead(session: Session) -> int:
-    """DLQ入りイベントを再投入可能に戻す（復旧操作）。戻した件数を返す。"""
-    dead = session.query(OutboxEvent).filter(OutboxEvent.dead.is_(True)).all()
+def requeue_dead(session: Session, mail_id: str | None = None,
+                 actor: str | None = None) -> int:
+    """DLQ入りイベントを再投入可能に戻す（復旧操作）。戻した件数を返す。
+
+    mail_id を指定するとそのメールのイベントだけを対象にする。
+    実行者は DeliveryLog に記録する（監査対応）。
+    """
+    query = session.query(OutboxEvent).filter(OutboxEvent.dead.is_(True))
+    if mail_id:
+        query = query.filter(OutboxEvent.mail_id == mail_id)
+    dead = query.all()
     for event in dead:
         event.dead = False
         event.publish_attempts = 0
-        session.add(DeliveryLog(mail_id=event.mail_id, event="requeued",
-                                detail=f"outbox event {event.event_id} requeued from DLQ"))
+        session.add(DeliveryLog(
+            mail_id=event.mail_id, event="requeued",
+            detail=f"outbox event {event.event_id} requeued from DLQ by {actor or 'unknown'}"))
     session.commit()
     return len(dead)
 

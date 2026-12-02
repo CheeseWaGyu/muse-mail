@@ -4,10 +4,9 @@ services:
     # 認証必須（deploy/nats.conf.tmpl）。パスワードは .env から注入し、
     # 生成した設定はコンテナ内 /tmp にのみ置く。監視ポート8222は公開しない
     # （コンテナ内でのみ有効。検知は API の /v1/wake/<muse> を使う）。
-    entrypoint: ["/bin/sh", "-c", "sed -e \"s/__API_PASSWORD__/$${NATS_API_PASSWORD}/\" -e \"s/__LISTENER_PASSWORD__/$${NATS_LISTENER_PASSWORD}/\" /tmpl/nats.conf.tmpl > /tmp/nats.conf && exec nats-server -c /tmp/nats.conf"]
+    entrypoint: ["/bin/sh", "-c", "sed -e \"s/__API_PASSWORD__/$${NATS_API_PASSWORD}/\" /tmpl/nats.conf.tmpl > /tmp/nats.conf && exec nats-server -c /tmp/nats.conf"]
     environment:
       NATS_API_PASSWORD: ${NATS_API_PASSWORD:?set NATS_API_PASSWORD in .env}
-      NATS_LISTENER_PASSWORD: ${NATS_LISTENER_PASSWORD:?set NATS_LISTENER_PASSWORD in .env}
     # ポートは公開しない（APIからはサービス名で内部到達するのみ）
     volumes:
       - ./deploy:/tmpl:ro

@@ -1,11 +1,18 @@
 # muse-mail 用 NATS Server 設定テンプレート（監査対応: 認証必須・権限最小化）。
-# __API_PASSWORD__ / __LISTENER_PASSWORD__ は起動時に実パスワードへ置換される
+# __API_PASSWORD__ は起動時に実パスワードへ置換される
 # （run.sh / docker-compose の entrypoint が 0600 のファイル・環境変数から注入。
 #   パスワード自体をこのファイルやリポジトリに書いてはいけない）。
 #
 # 前提: NATSはアドオン/Composeの内部ネットワークでのみ到達可能にする
 # （ホストへポート公開しない）。外部のListenerが直接購読する必要が生じたら、
 # TLS有効化とTailscale ACLをセットで別途決めること（監査対応 2026-12-02）。
+#
+# Listener用ユーザーは置かない（再監査対応）: 現行方式では購読はAPI経由
+# （Wake検知＋本文取得）で完結し、NATSへ直接つなぐ資格情報が存在しない。
+# 将来プッシュ型ブリッジを作る場合は、Museごとにユーザーを分け、
+# subscribe を muse.mail.<自Muse名> だけに限定して発行すること。
+# なおNATSのSubject権限のワイルドカードはトークン単位（*）のみで、
+# "muse-mail-*" のような部分一致は効かない点に注意。
 port: 4222
 
 # 監視ポートは内部のみ。外部公開しない（認証の仕組みがないため）。
@@ -27,21 +34,6 @@ authorization {
           "$JS.API.STREAM.CREATE.MUSE_MAIL", "$JS.API.STREAM.INFO.MUSE_MAIL"
         ]
         subscribe: ["_INBOX.>"]
-      }
-    },
-    {
-      user: "listener"
-      password: "__LISTENER_PASSWORD__"
-      permissions: {
-        # Listener/Consumer 用: 自分宛てConsumerの作成・取得・ACKだけに限定する
-        publish: [
-          "$JS.API.CONSUMER.CREATE.MUSE_MAIL.muse-mail-*",
-          "$JS.API.CONSUMER.DURABLE.CREATE.MUSE_MAIL.muse-mail-*",
-          "$JS.API.CONSUMER.INFO.MUSE_MAIL.muse-mail-*",
-          "$JS.API.CONSUMER.MSG.NEXT.MUSE_MAIL.muse-mail-*",
-          "$JS.ACK.>"
-        ]
-        subscribe: ["muse.mail.>", "muse.events.>", "_INBOX.>"]
       }
     }
   ]

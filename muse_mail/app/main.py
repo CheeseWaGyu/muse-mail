@@ -326,17 +326,32 @@ def wake_check(muse_name: str, request: Request,
     return {"muse": muse_name, "has_unread": count > 0, "wake_etag": etag}
 
 
+class RequeueRequest(BaseModel):
+    mail_id: str | None = None  # 省略時は全DLQが対象
+
+
+def _admin_muses() -> set[str]:
+    return {m.strip() for m in
+            os.environ.get("MUSE_MAIL_ADMIN_MUSES", "").split(",") if m.strip()}
+
+
 @app.post("/v1/admin/outbox/requeue")
 def admin_requeue_dead(
+    req: RequeueRequest | None = None,
     caller: str = Depends(authenticate),
     session: Session = Depends(get_session),
 ):
-    """DLQ入りイベントの再投入（復旧操作、監査対応）。認証必須。
+    """DLQ入りイベントの再投入（復旧操作、監査対応）。
 
-    dead を解除し試行回数をリセットする。以後は常駐リレーが再送を試みる。
+    認証に加えて、管理者allowlist（環境変数 MUSE_MAIL_ADMIN_MUSES、
+    カンマ区切りのMuse名）に含まれる呼び出し元だけが実行できる。
+    mail_id を指定すると対象をそのメールに絞る。実行者は配送履歴に残る。
     """
+    if caller not in _admin_muses():
+        raise HTTPException(status_code=403, detail="admin only")
     from .outbox import requeue_dead
-    count = requeue_dead(session)
+    count = requeue_dead(session, mail_id=req.mail_id if req else None,
+                         actor=caller)
     return {"requeued": count, "by": caller}
 
 

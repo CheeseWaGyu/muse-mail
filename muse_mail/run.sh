@@ -16,6 +16,7 @@ if [ -z "${DATABASE_URL}" ] || [ "${DATABASE_URL}" = "null" ]; then
   DATABASE_URL="sqlite:////data/muse_mail.db"
 fi
 export DATABASE_URL
+export MUSE_MAIL_ADMIN_MUSES="$(bashio::config 'admin_muses')"
 export TOKEN_FILE="/config/muse_tokens.json"
 export NATS_URL="nats://127.0.0.1:4222"
 export NATS_USER="api"
@@ -30,7 +31,6 @@ gen_password() {
   fi
 }
 gen_password /data/nats_api_password
-gen_password /data/nats_listener_password
 export NATS_PASSWORD_FILE="/data/nats_api_password"
 
 # NATS設定をテンプレートから生成（生成物は /data に置き、0600にする）
@@ -38,8 +38,7 @@ python3 - <<'PYEOF'
 from pathlib import Path
 tmpl = Path("/srv/nats.conf.tmpl").read_text(encoding="utf-8")
 api_pw = Path("/data/nats_api_password").read_text(encoding="utf-8").strip()
-listener_pw = Path("/data/nats_listener_password").read_text(encoding="utf-8").strip()
-conf = tmpl.replace("__API_PASSWORD__", api_pw).replace("__LISTENER_PASSWORD__", listener_pw)
+conf = tmpl.replace("__API_PASSWORD__", api_pw)
 out = Path("/data/nats.conf")
 out.write_text(conf, encoding="utf-8")
 out.chmod(0o600)
