@@ -1,0 +1,43 @@
+services:
+  nats:
+    image: nats:2.11-alpine
+    command: ["-js", "-m", "8222"]
+    ports:
+      - "127.0.0.1:4222:4222"
+      - "127.0.0.1:8222:8222"
+    volumes:
+      - nats-data:/data
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: muse_mail
+      POSTGRES_DB: muse_mail
+      # パスワードは .env（0600）からのみ読む。ここに平文で書かないこと。
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  api:
+    build: ./server
+    environment:
+      DATABASE_URL: postgresql+psycopg://muse_mail:${POSTGRES_PASSWORD}@postgres:5432/muse_mail
+      NATS_URL: nats://nats:4222
+      # Museごとのトークン対応表は /data/muse_tokens.json（0600）に置く。
+      TOKEN_FILE: /data/muse_tokens.json
+    ports:
+      - "127.0.0.1:8090:8090"
+    volumes:
+      - ./server/data:/data
+    depends_on:
+      - nats
+      - postgres
+    restart: unless-stopped
+
+volumes:
+  nats-data:
+  pg-data:
