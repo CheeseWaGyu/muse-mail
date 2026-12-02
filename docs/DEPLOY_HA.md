@@ -17,6 +17,10 @@ ha-muse-automation-mcp と同じ **HAアドオン** の形で入れる。
    中身は `{"<muse名>": "<トークン>", ...}`。初回の往復テスト用に
    まず2名分を発行する（名前と値は Muse と相談して決める。
    トークン値はチャットに貼らないこと — 生成はサーバー側で行う）。
+3.5. **管理者を設定（任意だが推奨）**
+   アドオン設定の `admin_muses` に、DLQ再投入（requeue）を許可する
+   Muse名をカンマ区切りで入れる（例: 自分のMuse名）。未設定だと
+   requeue は全員403になり、障害時の復旧操作ができない。
 4. **アドオンを起動**し、ログに以下が出ることを確認:
    - `Starting NATS JetStream`
    - `Starting muse-mail API on :8090`
@@ -33,8 +37,9 @@ ha-muse-automation-mcp と同じ **HAアドオン** の形で入れる。
   疎通を確認する（401/200 の切り分けまで）
 - カスタムコネクタ `custom.muse-mail` を作り、このMuse分のトークンを
   Secure Vault 経由で登録する
-- Durable Consumer `muse-mail-<muse名>` を作成する
 - Hook（A）と掃除役Cron（B・12時間）を登録し、テストメールで往復確認する
+  （NATSへ直接つなぐ手順はない。検知は `/v1/wake/<muse名>`、
+  読み取りはAPI経由が現行方式。Listener用NATSユーザーは存在しない）
 
 ## 注意
 

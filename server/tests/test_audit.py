@@ -222,15 +222,27 @@ def test_idempotency_priority_mismatch_is_409(client):
 
 
 def test_migration_upgrades_old_schema(tmp_path, monkeypatch):
-    """旧スキーマ（列なし・単独一意）で作ったDBを init_db が移行できる。"""
+    """旧スキーマDBを init_db が移行し、送信者別キー登録ができることまで確認。"""
     import sqlite3
     db_file = tmp_path / "old.db"
     conn = sqlite3.connect(db_file)
     conn.execute("CREATE TABLE outbox_events (event_id TEXT PRIMARY KEY, "
                  "mail_id TEXT, subject TEXT, payload TEXT, published BOOLEAN, "
                  "created_at DATETIME)")
+    # 旧モデル相当: idempotency_key に列定義の UNIQUE（自動インデックスになる）
     conn.execute("CREATE TABLE mails (mail_id TEXT PRIMARY KEY, "
-                 "from_muse TEXT, idempotency_key TEXT UNIQUE)")
+                 "thread_id TEXT NOT NULL, from_muse TEXT NOT NULL, "
+                 "to_muse TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL, "
+                 "priority TEXT NOT NULL, status TEXT NOT NULL, "
+                 "idempotency_key TEXT UNIQUE, created_at DATETIME NOT NULL, "
+                 "read_at DATETIME, delivery_attempts INTEGER NOT NULL)")
+    conn.execute("INSERT INTO mails VALUES ('m1','t1','alice','bob','s','b',"
+                 "'normal','queued','key-1','2026-01-01',NULL,0)")
+    # 移行前: 別送信者の同じキーは旧制約で弾かれる
+    import pytest as _pytest
+    with _pytest.raises(sqlite3.IntegrityError):
+        conn.execute("INSERT INTO mails VALUES ('m2','t1','bob','alice','s','b',"
+                     "'normal','queued','key-1','2026-01-01',NULL,0)")
     conn.commit()
     conn.close()
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file}")
@@ -243,8 +255,12 @@ def test_migration_upgrades_old_schema(tmp_path, monkeypatch):
     conn = sqlite3.connect(db_file)
     cols = [r[1] for r in conn.execute("PRAGMA table_info(outbox_events)")]
     assert "publish_attempts" in cols and "dead" in cols
-    indexes = conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='mails'"
-    ).fetchall()
-    assert any("uq_mail_from_idempotency" in r[0] for r in indexes)
+    # 移行後: 別送信者の同じキーは登録できる
+    conn.execute("INSERT INTO mails VALUES ('m2','t1','bob','alice','s','b',"
+                 "'normal','queued','key-1','2026-01-01',NULL,0)")
+    conn.commit()
+    # 同じ送信者の同じキーは今も弾かれる（複合一意）
+    with _pytest.raises(sqlite3.IntegrityError):
+        conn.execute("INSERT INTO mails VALUES ('m3','t1','alice','bob','s','b',"
+                     "'normal','queued','key-1','2026-01-01',NULL,0)")
     conn.close()
