@@ -56,7 +56,10 @@ BUILD_PROMPT.md             # コーディングエージェントへの開発�
   全エンドポイント、Bearer認証（宛先本人のみ本文取得）、Transactional Outbox、
   Outboxリレー（NATS発行・失敗時は未発行のまま再送待ち）、既読の冪等性、
   返信のスレッド継承、`Idempotency-Key` による送信の二重防止まで実装済み。
-  **ただし実機（PostgreSQL + 実NATS + Tailscale）での稼働は未確認** — 次の作業。
+- Phase 1.5（HAアドオン化）: 2026-12-02。配置先は homeassistant のマシンに決定。
+  HAOS では compose が使えないため、API + NATS同梱のアドオンとして
+  パッケージング済み（`muse_mail/`、DBは当面SQLite、外部DBは設定で差替可）。
+  導入手順は `docs/DEPLOY_HA.md`。**実機での稼働は未確認** — 次の作業。
 - Phase 2: Listenerの橋渡し（決定事項0の方式）+ Muse側コネクタ。
 - Phase 3: 2台のMuse間での送受信・既読・返信の往復テスト。
 

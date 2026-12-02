@@ -1,0 +1,30 @@
+name: "muse-mail"
+version: "0.1.0"
+slug: "muse_mail"
+description: "Mail API + NATS JetStream for Muse-to-Muse mail (muse-mail)"
+url: "https://github.com/CheeseWaGyu/muse-mail"
+arch:
+  - amd64
+  - aarch64
+init: false
+startup: services
+boot: auto
+# ポートはホストに公開し、Tailscale経由でのみ使う（LAN/インターネットに直接晒さない）
+ports:
+  8090/tcp: 8090
+  4222/tcp: 4222
+  8222/tcp: 8222
+ports_description:
+  8090/tcp: "Mail API (HTTP)。Tailscale Service経由でのみ公開してください"
+  4222/tcp: "NATS client port。Tailscale経由でのみ使ってください"
+  8222/tcp: "NATS monitoring (メタデータのみ)。Tailscale経由でのみ使ってください"
+# /config = アドオン専用設定ディレクトリ (ホスト側: /addon_configs/muse_mail/)
+# muse_tokens.json（0600）をここに置く
+map:
+  - addon_config:rw
+options:
+  database_url: ""
+  log_level: info
+schema:
+  database_url: str?
+  log_level: list(debug|info|warning|error)
