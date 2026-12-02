@@ -236,8 +236,17 @@ def test_migration_upgrades_old_schema(tmp_path, monkeypatch):
                  "priority TEXT NOT NULL, status TEXT NOT NULL, "
                  "idempotency_key TEXT UNIQUE, created_at DATETIME NOT NULL, "
                  "read_at DATETIME, delivery_attempts INTEGER NOT NULL)")
+    # 現行モデルと同じ明示インデックス（SQLiteでは名前が全体で一意）
+    conn.execute("CREATE INDEX ix_mails_thread_id ON mails (thread_id)")
+    conn.execute("CREATE INDEX ix_mails_to_muse ON mails (to_muse)")
+    # 外部キーで mails を参照する子テーブル＋行
+    conn.execute("CREATE TABLE delivery_log (id INTEGER PRIMARY KEY, "
+                 "mail_id TEXT REFERENCES mails(mail_id), event TEXT NOT NULL, "
+                 "detail TEXT NOT NULL, created_at DATETIME NOT NULL)")
     conn.execute("INSERT INTO mails VALUES ('m1','t1','alice','bob','s','b',"
                  "'normal','queued','key-1','2026-01-01',NULL,0)")
+    conn.execute("INSERT INTO delivery_log VALUES (1,'m1','stored','',"
+                 "'2026-01-01')")
     # 移行前: 別送信者の同じキーは旧制約で弾かれる
     import pytest as _pytest
     with _pytest.raises(sqlite3.IntegrityError):
@@ -259,6 +268,12 @@ def test_migration_upgrades_old_schema(tmp_path, monkeypatch):
     conn.execute("INSERT INTO mails VALUES ('m2','t1','bob','alice','s','b',"
                  "'normal','queued','key-1','2026-01-01',NULL,0)")
     conn.commit()
+    # データと関連行が保持され、インデックスが再作成され、FKが健全なこと
+    assert conn.execute("SELECT COUNT(*) FROM mails").fetchone()[0] == 2
+    assert conn.execute("SELECT COUNT(*) FROM delivery_log").fetchone()[0] == 1
+    idx = {r[1] for r in conn.execute("PRAGMA index_list('mails')")}
+    assert "ix_mails_thread_id" in idx and "ix_mails_to_muse" in idx
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     # 同じ送信者の同じキーは今も弾かれる（複合一意）
     with _pytest.raises(sqlite3.IntegrityError):
         conn.execute("INSERT INTO mails VALUES ('m3','t1','alice','bob','s','b',"

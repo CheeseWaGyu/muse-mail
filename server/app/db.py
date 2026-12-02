@@ -82,10 +82,19 @@ def _migrate_sqlite_idempotency() -> None:
     with engine.connect() as conn:
         if not _sqlite_single_key_unique_exists(conn):
             return
-    # テーブル再構築（自動インデックスは DROP INDEX で消せないため）
+    # テーブル再構築（自動インデックスは DROP INDEX で消せないため）。
+    # SQLiteのインデックス名はDB全体で一意で、RENAMEでは変わらないため、
+    # 明示インデックスは先に落とす（新テーブルの作成時にメタデータから
+    # 同名で再作成される）。DDLはトランザクション内なので、途中で失敗
+    # しても元のテーブルはそのまま残る。
     with engine.begin() as conn:
         conn.execute(text("PRAGMA foreign_keys=OFF"))
         conn.execute(text("PRAGMA legacy_alter_table=ON"))
+        explicit_indexes = [r[0] for r in conn.execute(text(
+            "SELECT name FROM sqlite_master WHERE type='index' "
+            "AND tbl_name='mails' AND sql IS NOT NULL")).fetchall()]
+        for idx_name in explicit_indexes:
+            conn.execute(text(f'DROP INDEX IF EXISTS "{idx_name}"'))
         old_cols = [r[1] for r in conn.execute(
             text("PRAGMA table_info('mails')")).fetchall()]
         new_cols = [c.name for c in Mail.__table__.columns]
@@ -109,7 +118,9 @@ def _migrate_postgres_idempotency() -> None:
             SELECT c.conname
             FROM pg_constraint c
             JOIN pg_class t ON t.oid = c.conrelid
+            JOIN pg_namespace n ON n.oid = t.relnamespace
             WHERE t.relname = 'mails' AND c.contype = 'u'
+              AND n.nspname = current_schema()
               AND (SELECT array_agg(a.attname ORDER BY a.attname)
                    FROM unnest(c.conkey) AS k
                    JOIN pg_attribute a
@@ -119,9 +130,11 @@ def _migrate_postgres_idempotency() -> None:
         for (conname,) in rows:
             conn.execute(text(f'ALTER TABLE mails DROP CONSTRAINT "{conname}"'))
         exists = conn.execute(text(
-            "SELECT 1 FROM pg_constraint "
-            "WHERE conrelid = 'mails'::regclass "
-            "AND conname = 'uq_mail_from_idempotency'")).first()
+            "SELECT 1 FROM pg_constraint c "
+            "JOIN pg_namespace n ON n.oid = c.connamespace "
+            "WHERE c.conrelid = 'mails'::regclass "
+            "AND c.conname = 'uq_mail_from_idempotency' "
+            "AND n.nspname = current_schema()")).first()
         if not exists:
             conn.execute(text(
                 "ALTER TABLE mails ADD CONSTRAINT uq_mail_from_idempotency "
